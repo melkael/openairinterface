@@ -22,3 +22,19 @@ target_link_libraries(rrc_cell_management_test PRIVATE
   asn1_lte_rrc_hdrs
 )
 target_compile_definitions(rrc_cell_management_test PRIVATE ENABLE_TESTS)
+
+add_executable(rrc_du_config_update_test rrc_du_config_update_test.c ../rrc_gNB_du.c)
+add_dependencies(tests rrc_du_config_update_test)
+add_test(NAME rrc_du_config_update_test COMMAND rrc_du_config_update_test)
+target_link_libraries(rrc_du_config_update_test PRIVATE
+  rrc_cell_management
+  f1ap
+  ds
+  alg
+  LOG
+  utils
+  asn1_nr_rrc
+  asn1_lte_rrc_hdrs
+  ${T_LIB}
+)
+target_compile_definitions(rrc_du_config_update_test PRIVATE ENABLE_TESTS)

@@ -1031,6 +1031,10 @@ void rrc_gNB_process_f1_du_configuration_update(f1ap_gnb_du_configuration_update
 
 
     nr_rrc_cell_container_t *cell = get_cell_by_cell_id(&rrc->cells, old_nci);
+    if (cell == NULL) {
+      LOG_W(NR_RRC, "unknown cell %ld, ignoring gNB-DU configuration update\n", old_nci);
+      return;
+    }
     if (cell->assoc_id != du->assoc_id) {
       LOG_W(NR_RRC,
             "cell %ld belongs to different DU (assoc_id %d vs %d), ignoring gNB-DU configuration update\n",
