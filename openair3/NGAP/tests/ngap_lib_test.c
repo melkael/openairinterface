@@ -14,10 +14,12 @@
 #include "ngap_common.h" // NGAP_ERROR, NGAP_DEBUG, ngap_messages_types.h
 #include "ngap_gNB_error_indication.h" // encode/decode/eq Error Indication
 #include "ngap_gNB_paging.h" // encode_ng_paging, decode_ng_paging, free_ng_paging
+#include "ngap_gNB_ue_context.h" // ngap_store_ue_context, ngap_get_ue_context_from_amf_ue_ngap_id
 #include "ngap_msg_includes.h" // NGAP_NGAP_PDU_t, NGAP_Paging_t, etc.
 #include "oai_asn1.h" // ASN_STRUCT_FREE, asn_DEF_NGAP_NGAP_PDU
 #include "config/config_load_configmodule.h" // configmodule_interface_t
 #include "common/utils/LOG/log.h" // log_init
+#include "executables/softmodem-common.h" // softmodem_params_t
 
 void exit_function(const char *file, const char *function, const int line, const char *s, const int assert)
 {
@@ -130,8 +132,40 @@ static void test_ngap_error_indication_encode_decode(void)
   LOG_A(NGAP, "Error Indication encode/decode roundtrip OK\n");
 }
 
+/** @brief Test UE context lookup by AMF UE NGAP ID: AMF UE NGAP IDs are 40 bits,
+ * and only unique per AMF */
+static void test_ngap_ue_context_from_amf_ue_ngap_id(void)
+{
+  ngap_gNB_amf_data_t amf1 = {.amf_name = "amf1", .assoc_id = 1};
+  ngap_gNB_amf_data_t amf2 = {.amf_name = "amf2", .assoc_id = 2};
+  const uint64_t big_id = (1ULL << 39) + 5; // does not fit in 32 bits
+  ngap_store_ue_context(&(ngap_gNB_ue_context_t){.gNB_ue_ngap_id = 10, .amf_ue_ngap_id = 5, .amf_ref = &amf1});
+  ngap_store_ue_context(&(ngap_gNB_ue_context_t){.gNB_ue_ngap_id = 20, .amf_ue_ngap_id = 5, .amf_ref = &amf2});
+  ngap_store_ue_context(&(ngap_gNB_ue_context_t){.gNB_ue_ngap_id = 30, .amf_ue_ngap_id = big_id, .amf_ref = &amf1});
+
+  ngap_gNB_ue_context_t *ue = ngap_get_ue_context_from_amf_ue_ngap_id(&amf1, 5);
+  AssertFatal(ue && ue->gNB_ue_ngap_id == 10, "AMF UE NGAP ID 5 of amf1 should be UE 10\n");
+  ue = ngap_get_ue_context_from_amf_ue_ngap_id(&amf2, 5);
+  AssertFatal(ue && ue->gNB_ue_ngap_id == 20, "AMF UE NGAP ID 5 of amf2 should be UE 20\n");
+  ue = ngap_get_ue_context_from_amf_ue_ngap_id(&amf1, big_id);
+  AssertFatal(ue && ue->gNB_ue_ngap_id == 30, "40-bit AMF UE NGAP ID of amf1 should be UE 30\n");
+  AssertFatal(ngap_get_ue_context_from_amf_ue_ngap_id(&amf2, big_id) == NULL, "40-bit AMF UE NGAP ID is not known by amf2\n");
+  AssertFatal(ngap_get_ue_context_from_amf_ue_ngap_id(&amf1, 6) == NULL, "AMF UE NGAP ID 6 is unknown\n");
+
+  for (uint32_t id = 10; id <= 30; id += 10)
+    free(ngap_detach_ue_context(id));
+  LOG_A(NGAP, "ngap_get_ue_context_from_amf_ue_ngap_id() test passed\n");
+}
+
 // Stub for uniqCfg required by logging/config system
 configmodule_interface_t *uniqCfg = NULL;
+
+// Stub for get_softmodem_params required by ITTI
+static softmodem_params_t softmodem_params;
+softmodem_params_t *get_softmodem_params(void)
+{
+  return &softmodem_params;
+}
 
 int main(void)
 {
@@ -141,6 +175,7 @@ int main(void)
 
   test_ngap_paging_encode_decode();
   test_ngap_error_indication_encode_decode();
+  test_ngap_ue_context_from_amf_ue_ngap_id();
   LOG_A(NGAP, "All NGAP lib tests passed!\n");
   return 0;
 }
