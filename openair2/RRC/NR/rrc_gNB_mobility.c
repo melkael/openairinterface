@@ -17,6 +17,7 @@
 #include "openair2/F1AP/f1ap_ids.h"
 #include "openair2/F1AP/lib/f1ap_ue_context.h"
 #include "MESSAGES/asn1_msg.h"
+#include "common/utils/oai_asn1.h"
 #include "LAYER2/nr_pdcp/nr_pdcp_oai_api.h"
 #include "openair3/SECU/key_nas_deriver.h"
 #include "openair2/RRC/NR/rrc_gNB_NGAP.h"
@@ -541,10 +542,10 @@ static byte_array_t rrc_gNB_encode_HandoverCommand(gNB_RRC_UE_t *UE, gNB_RRC_INS
   params.nextHopChainingCount = UE->nh_ncc;
   byte_array_t out = get_HandoverCommandMessage(&params);
 
-  // Free remove lists in UE->measConfig
-  ASN_STRUCT_FREE(asn_DEF_NR_MeasIdToRemoveList, UE->measConfig->measIdToRemoveList);
-  ASN_STRUCT_FREE(asn_DEF_NR_ReportConfigToRemoveList, UE->measConfig->reportConfigToRemoveList);
-  ASN_STRUCT_FREE(asn_DEF_NR_MeasObjectToRemoveList, UE->measConfig->measObjectToRemoveList);
+  // Free remove lists in UE->measConfig: they only apply to this Handover Command
+  asn1cFreeStruc(asn_DEF_NR_MeasIdToRemoveList, UE->measConfig->measIdToRemoveList);
+  asn1cFreeStruc(asn_DEF_NR_ReportConfigToRemoveList, UE->measConfig->reportConfigToRemoveList);
+  asn1cFreeStruc(asn_DEF_NR_MeasObjectToRemoveList, UE->measConfig->measObjectToRemoveList);
 
   free_RRCReconfiguration_params(params);
   return out;
@@ -696,7 +697,6 @@ void nr_rrc_trigger_n2_ho_target(gNB_RRC_INST *rrc, gNB_RRC_UE_t *ue)
   ho_failure_t failure = nr_rrc_n2_ho_failure;
 
   nr_initiate_handover(rrc, ue, NULL, &ue->ho_context->target->ue_ho_prep_info, ack, success, NULL, failure);
-  FREE_AND_ZERO_BYTE_ARRAY(ue->ho_context->target->ue_ho_prep_info);
 
   NR_UE_NR_Capability_t *ue_cap = get_ue_nr_capability(ue->rnti, ue->ue_cap_buffer.buf, ue->ue_cap_buffer.len);
   ue->UE_Capability_nr = ue_cap;
@@ -901,7 +901,6 @@ void nr_rrc_trigger_xn_ho_target(gNB_RRC_INST *rrc, gNB_RRC_UE_t *ue)
     failure(rrc, ue->rrc_ue_id, HO_CAUSE_FAILURE_IN_TARGET);
     return;
   }
-  FREE_AND_ZERO_BYTE_ARRAY(ue->ho_context->target->ue_ho_prep_info);
 }
 
 /** @brief Trigger Xn handover on source gNB:
