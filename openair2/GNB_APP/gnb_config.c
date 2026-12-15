@@ -28,6 +28,7 @@
 #include "asn_internal.h"
 #include "LAYER2/NR_MAC_gNB/nr_mac_gNB.h"
 #include "LAYER2/NR_MAC_gNB/mac_proto.h"
+#include "LAYER2/NR_MAC_gNB/nr_sched_registries.h"
 #include "common/5g_platform_types.h"
 #include "common/config/config_paramdesc.h"
 #include "common/config/config_userapi.h"
@@ -1987,6 +1988,8 @@ void RCconfig_nr_macrlc(configmodule_interface_t *cfg)
               "Number of MACRLCs entries (%d) must match number of gNBs entries (%d)\n",
               MacRLC_ParamList.numelt,
               num_gnbs);
+  // scheduler policies and dApps are gNB-wide: take them from the first MACRLCs entry
+  nr_sched_configure_policies(nrmac, MacRLC_ParamList.paramarray[0], macrlc_np);
   for (int idx = 0; idx < num_gnbs; idx++) {
     char aprefix[MAX_OPTNAME_SIZE * 2 + 8];
     snprintf(aprefix, sizeof(aprefix), "%s.[%d].%s", GNB_CONFIG_STRING_GNB_LIST, idx, GNB_CONFIG_STRING_TIMERS_CONFIG);

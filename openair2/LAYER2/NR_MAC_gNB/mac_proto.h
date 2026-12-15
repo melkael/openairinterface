@@ -192,6 +192,8 @@ void nr_srs_ri_computation(const nfapi_nr_srs_normalized_channel_iq_matrix_t *nr
 
 void nr_schedule_periodic_srs(gNB_MAC_INST *mac, nr_cell_sched_t *cell, frame_t frame, int slot);
 bool nr_schedule_aperiodic_srs(gNB_MAC_INST *nrmac, nr_cell_sched_t *cell, NR_UE_info_t *UE, int sched_frame, int sched_slot, int k2, int sched_srs);
+bool nr_aperiodic_srs_slot_ok(const nr_cell_sched_t *cell, slot_t slot);
+int nr_aperiodic_srs_trigger_state(const nr_cell_sched_t *cell, const NR_UE_info_t *UE, int k2);
 void nr_csirs_scheduling(gNB_MAC_INST *mac, nr_cell_sched_t *cell, frame_t frame, slot_t slot, nfapi_nr_dl_tti_request_t *DL_req);
 uint16_t configure_csi_pdu(nfapi_nr_dl_tti_csi_rs_pdu_rel15_t *csi_pdu,
                            uint8_t csi_type,

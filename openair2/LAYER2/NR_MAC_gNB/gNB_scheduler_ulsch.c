@@ -410,6 +410,14 @@ static bool add_data_ind(rnti_t rnti, nr_rlc_data_ind_t *data_ind, int *num_data
   return true;
 }
 
+/* Per-PDU byte accounting filled by nr_process_mac_pdu and reported to the
+ * ul_grant_result_observer dApp hook (user vs padding bytes of a decoded
+ * UL transport block). */
+typedef struct {
+  uint32_t user_bytes;
+  uint32_t padding_bytes;
+} nr_ul_pdu_summary_t;
+
 /* Decodes the MAC PDU; its RLC PDUs are returned in data_ind[] (pointing into pduP) for
  * the caller to hand to RLC once sched_lock is released. */
 static int nr_process_mac_pdu(gNB_MAC_INST *nrmac,
@@ -421,9 +429,12 @@ static int nr_process_mac_pdu(gNB_MAC_INST *nrmac,
                               uint32_t pdu_len,
                               const int8_t harq_pid,
                               nr_rlc_data_ind_t *data_ind,
-                              int *num_data_ind)
+                              int *num_data_ind,
+                              nr_ul_pdu_summary_t *summary)
 {
   int sdus = 0;
+  if (summary)
+    *summary = (nr_ul_pdu_summary_t){0};
   NR_UE_UL_BWP_t *ul_bwp = &UE->current_UL_BWP;
   NR_UE_sched_ctrl_t *sched_ctrl = &UE->UE_sched_ctrl;
 
@@ -511,6 +522,8 @@ static int nr_process_mac_pdu(gNB_MAC_INST *nrmac,
           nr_rlc_data_ind_t ind = {.ch = 0, .buf = pduP + mac_subheader_len, .len = mac_len};
           if (!add_data_ind(UE->rnti, data_ind, num_data_ind, ind))
             return 0;
+          if (summary)
+            summary->user_bytes += mac_len;
         } else {
           LOG_E(NR_MAC, "prepare_initial_ul_rrc_message() returned false, cannot forward CCCH message\n");
         }
@@ -539,6 +552,8 @@ static int nr_process_mac_pdu(gNB_MAC_INST *nrmac,
 
           UE->mac_stats.ul.total_sdu_bytes += mac_len;
           UE->mac_stats.ul.lc_bytes[lcid] += mac_len;
+          if (summary)
+            summary->user_bytes += mac_len;
         }
         T(T_GNB_MAC_LCID_UL, T_INT(UE->rnti), T_INT(frameP), T_INT(slot), T_INT(lcid), T_INT(mac_len * 8));
         break;
@@ -565,6 +580,8 @@ static int nr_process_mac_pdu(gNB_MAC_INST *nrmac,
             return 0;
 
           sdus += 1;
+          if (summary)
+            summary->user_bytes += mac_len;
           /* Updated estimated buffer when receiving data */
           if (sched_ctrl->estimated_ul_buffer >= mac_len)
             sched_ctrl->estimated_ul_buffer -= mac_len;
@@ -631,6 +648,8 @@ static int nr_process_mac_pdu(gNB_MAC_INST *nrmac,
         // 38.321 Sec 6.1.5: "Presence and length of padding is implicit based
         // on TB size, size of MAC subPDU(s)."
         mac_len = pdu_len - mac_subheader_len; // will make pdu_len go to 0
+        if (summary)
+          summary->padding_bytes = pdu_len;
         break;
 
       default:
@@ -667,6 +686,7 @@ static void finish_nr_ul_harq(NR_UE_sched_ctrl_t *sched_ctrl, int harq_pid)
 
   harq->ndi ^= 1;
   harq->round = 0;
+  harq->requested_by_dapp = false;
 
   id_list_push_back(&sched_ctrl->available_ul_harq, harq_pid);
 }
@@ -964,13 +984,13 @@ static void nr_rx_ra_sdu_rx(gNB_MAC_INST *mac,
     // Decode the entire MAC PDU
     // It may have multiple MAC subPDUs, for example, a MAC subPDU with LCID 1 caring a RRCReestablishmentComplete
     *rlc_rnti = old_UE->rnti;
-    nr_process_mac_pdu(mac, cell, old_UE, frame, slot, rx->pdu, rx->pdu_length, rx->harq_id, data_ind, num_data_ind);
+    nr_process_mac_pdu(mac, cell, old_UE, frame, slot, rx->pdu, rx->pdu_length, rx->harq_id, data_ind, num_data_ind, NULL);
     return;
   }
 
   // Decode MAC PDU
   *rlc_rnti = UE->rnti;
-  nr_process_mac_pdu(mac, cell, UE, frame, slot, rx->pdu, rx->pdu_length, rx->harq_id, data_ind, num_data_ind);
+  nr_process_mac_pdu(mac, cell, UE, frame, slot, rx->pdu, rx->pdu_length, rx->harq_id, data_ind, num_data_ind, NULL);
 
   if (cfra)
     return; // rest not relevant for CFRA
@@ -1115,6 +1135,7 @@ static void _nr_rx_sdu_rx(gNB_MAC_INST *gNB_mac,
   }
   // nFAPI unpacking yields a non-NULL pdu with zero length on CRC failure
   const bool crc_ok = rx->pdu && rx->pdu_length > 0;
+  nr_ul_pdu_summary_t pdu_summary = {0};
   if (crc_ok) {
     LOG_D(NR_MAC, "Received PDU at MAC gNB \n");
     UE->UE_sched_ctrl.pusch_consecutive_dtx_cnt = 0;
@@ -1123,7 +1144,7 @@ static void _nr_rx_sdu_rx(gNB_MAC_INST *gNB_mac,
       UE->UE_sched_ctrl.sched_ul_bytes = 0;
 
     *rlc_rnti = UE->rnti;
-    nr_process_mac_pdu(gNB_mac, cell, UE, frameP, slotP, rx->pdu, rx->pdu_length, rx->harq_id, data_ind, num_data_ind);
+    nr_process_mac_pdu(gNB_mac, cell, UE, frameP, slotP, rx->pdu, rx->pdu_length, rx->harq_id, data_ind, num_data_ind, &pdu_summary);
   }
 
   if (crc_ok)
@@ -1133,6 +1154,25 @@ static void _nr_rx_sdu_rx(gNB_MAC_INST *gNB_mac,
 
   UE->mac_stats.ul.total_bytes += rx->pdu_length;
   nr_ul_harq_cleanup_stale(cell, UE, frameP, slotP);
+  if (gNB_mac->n_ul_grant_result_observers > 0) {
+    const NR_UE_ul_harq_t *harq = &UE->UE_sched_ctrl.ul_harq_processes[rx->harq_id];
+    const nr_ul_grant_result_t result = {
+        .rnti = UE->rnti,
+        .frame = frameP,
+        .slot = slotP,
+        .harq_pid = rx->harq_id,
+        .round = harq->round,
+        .crc_ok = crc_ok,
+        .tb_size = harq->sched_pusch.tb_size,
+        .user_bytes = pdu_summary.user_bytes,
+        .padding_bytes = pdu_summary.padding_bytes,
+        .rb_size = harq->sched_pusch.rbSize,
+        .mcs = harq->sched_pusch.mcs,
+        .requested_by_dapp = harq->requested_by_dapp,
+    };
+    for (int oi = 0; oi < gNB_mac->n_ul_grant_result_observers; oi++)
+      gNB_mac->ul_grant_result_observers[oi](gNB_mac, &result);
+  }
   // TODO: the only reason this is here is that nr_process_mac_pdu() needs HARQ
   // PDU for power control -- can we move this to the sending side?
   // ideally, free the HARQ process in CRC handling.
@@ -1619,6 +1659,10 @@ void handle_nr_srs_measurements(gNB_MAC_INST *nrmac,
     return;
   }
 
+  const nr_srs_event_t srs_event = {.rnti = srs_ind->rnti, .frame = frame, .slot = slot};
+  for (int oi = 0; oi < nrmac->n_srs_observers; oi++)
+    nrmac->srs_observers[oi](nrmac, &srs_event);
+
   if (srs_ind->timing_advance_offset == 0xFFFF) {
     LOG_W(NR_MAC, "Invalid timing advance offset for RNTI %04x\n", srs_ind->rnti);
     return;
@@ -2005,29 +2049,6 @@ void update_ul_ue_R_Qm(int mcs, int mcs_table, const NR_PUSCH_Config_t *pusch_Co
   }
 }
 
-static int verify_aperiodic_srs(nr_cell_sched_t *cell, int slot, int k2, NR_timer_t *aperiodic_srs, NR_UE_info_t *UE)
-{
-  NR_UE_UL_BWP_t *current_BWP = &UE->current_UL_BWP;
-  if (cell->radio_config.do_SRS != APERIODIC_SRS || current_BWP->dci_format == NR_UL_DCI_FORMAT_0_0 || !current_BWP->srs_Config)
-    return 0;
-
-  const frame_structure_t *fs = &cell->frame_structure;
-  const int slot_period = slot % fs->numb_slots_period;
-  const tdd_bitmap_t *bm = &fs->period_cfg.tdd_slot_bitmap[slot_period];
-  // we schedule SRS only in full slots
-  if (bm->slot_type == TDD_NR_MIXED_SLOT)
-    return 0;
-
-  // finally we check if the aperiodic SRS timer has expired
-  if (nr_timer_expired(aperiodic_srs)) {
-    NR_sched_srs_t *sched_srs = &UE->sched_srs;
-    int offset = sched_srs->aperiodic_sched.aperiodic_slotOffset ? *sched_srs->aperiodic_sched.aperiodic_slotOffset : 0;
-    if (offset == k2)
-      return sched_srs->aperiodic_sched.aperiodic_ResourceTrigger;
-  }
-  return 0;
-}
-
 /* Check retx feasibility against a new TDA.
  * Refits rbSize via nr_find_nb_rb so the new TDA preserves TBS.
  * Returns the new rbSize needed (>0), or 0 if infeasible. */
@@ -2209,6 +2230,7 @@ static int apply_ul_new_transmission(gNB_MAC_INST *nrmac,
                   >> 3;
 
   post_process_ulsch(nrmac, cell, pp_pusch, UE, &sched, cand->sched_srs);
+  UE->UE_sched_ctrl.ul_harq_processes[sched.ul_harq_pid].requested_by_dapp = cand->requested_by_dapp;
 
   for (int rb = 0; rb < sched.rbSize; rb++)
     rballoc_mask[sched.rbStart + bi.bwpStart + rb] |= slbitmap;
@@ -2757,7 +2779,6 @@ static int collect_ul_candidates(gNB_MAC_INST *mac,
                                  int sched_slot)
 {
   int numUE = 0;
-  bool aperiodic_srs_scheduled = false;
   const frame_structure_t *fs = &cell->frame_structure;
   const float ul_slots_per_s = (float)get_ul_slots_per_period(fs) / fs->numb_slots_period * fs->numb_slots_frame * 100;
   const int max_inactivity = nr_ue_max_ul_inactivity_slots(fs, cell->ulsch_max_frame_inactivity);
@@ -2833,6 +2854,7 @@ static int collect_ul_candidates(gNB_MAC_INST *mac,
       cand.is_retx = true;
       cand.retx_harq_pid = ul_harq_pid;
       cand.retx_rbSize = retInfo->rbSize;
+      cand.requested_by_dapp = sched_ctrl->ul_harq_processes[ul_harq_pid].requested_by_dapp;
       cand.current_mcs = retInfo->mcs;
       cand.bler = sched_ctrl->ul_bler_stats.bler;
       candidates[numUE++] = cand;
@@ -2851,11 +2873,26 @@ static int collect_ul_candidates(gNB_MAC_INST *mac,
     const int inactivity = nr_ue_ul_inactivity_slots(fs, sched_ctrl, sched_frame, sched_slot);
     const bool long_inactivity = inactivity >= max_inactivity;
 
+    if (nr_timer_is_active(&sched_ctrl->transm_interrupt))
+      continue;
+
     /* Consider the UE if (1) we think it has more bytes awaiting than what we
      * scheduled, (2) it requested a grant through SR, or (3) we did not schedule
      * it for too long, in which case we give it a default grant so that it can
-     * send a BSR. */
-    if ((B == 0 && sched_ctrl->sr_cnt == 0 && !long_inactivity) || nr_timer_is_active(&sched_ctrl->transm_interrupt))
+     * send a BSR. On top, the candidate-request dApp may independently request
+     * the UE (e.g., a proactive grant). */
+    const bool normally_required = B > 0 || sched_ctrl->sr_cnt > 0 || long_inactivity;
+    const nr_ul_candidate_context_t dapp_context = {
+        .UE = UE,
+        .rnti = UE->rnti,
+        .frame = sched_frame,
+        .slot = sched_slot,
+        .k2 = k2,
+        .pending_bytes = B,
+        .normally_required = normally_required,
+    };
+    const bool requested_by_dapp = mac->ul_candidate_request(mac, &dapp_context);
+    if (!normally_required && !requested_by_dapp)
       continue;
 
     /* Update BLER stats; MCS adaptation is done by ul_mcs_select pipeline stage */
@@ -2864,13 +2901,9 @@ static int collect_ul_candidates(gNB_MAC_INST *mac,
     bool bler_updated = update_bler_stats(&cell->ul_bler, stats, &sched_ctrl->ul_bler_stats, frame);
 
     cand.is_retx = false;
-    if (!aperiodic_srs_scheduled) {
-      cand.sched_srs = verify_aperiodic_srs(cell, sched_slot, k2, &UE->sched_srs.aperiodic_sched.aperiodic_srs_timer, UE);
-      aperiodic_srs_scheduled = cand.sched_srs > 0;
-    } else
-      cand.sched_srs = 0;
     cand.retx_harq_pid = -1;
     cand.sched_long_inactivity = long_inactivity;
+    cand.requested_by_dapp = requested_by_dapp;
     cand.pending_bytes = B;
     cand.bler = sched_ctrl->ul_bler_stats.bler;
     cand.bler_updated = bler_updated;
@@ -2895,6 +2928,11 @@ static int collect_ul_candidates(gNB_MAC_INST *mac,
 
     candidates[numUE++] = cand;
   }
+
+  /* Aperiodic-SRS trigger pass: mark which candidates sound in the target
+   * slot (cand->sched_srs).  TDA selection then steers triggered UEs to the
+   * SRS-compatible TDA and dispatch rides the trigger on the UL-grant DCI. */
+  mac->aperiodic_srs_trigger(mac, cell, candidates, numUE, sched_frame, sched_slot, k2);
 
   return numUE;
 }

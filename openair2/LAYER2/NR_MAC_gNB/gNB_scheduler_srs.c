@@ -618,6 +618,28 @@ void nr_schedule_periodic_srs(gNB_MAC_INST *nrmac, nr_cell_sched_t *cell, frame_
   }
 }
 
+/* Aperiodic SRS is only placed in full UL slots */
+bool nr_aperiodic_srs_slot_ok(const nr_cell_sched_t *cell, slot_t slot)
+{
+  if (cell->radio_config.do_SRS != APERIODIC_SRS)
+    return false;
+  const frame_structure_t *fs = &cell->frame_structure;
+  return fs->period_cfg.tdd_slot_bitmap[slot % fs->numb_slots_period].slot_type != TDD_NR_MIXED_SLOT;
+}
+
+/* Returns the aperiodic SRS trigger state the UE has to be sent in an UL DCI
+ * with PUSCH delay k2 so that it sounds in the PUSCH slot, or 0 if the UE
+ * cannot be triggered with this k2 (no SRS config, DCI 0_0, offset != k2). */
+int nr_aperiodic_srs_trigger_state(const nr_cell_sched_t *cell, const NR_UE_info_t *UE, int k2)
+{
+  const NR_UE_UL_BWP_t *current_BWP = &UE->current_UL_BWP;
+  if (cell->radio_config.do_SRS != APERIODIC_SRS || current_BWP->dci_format == NR_UL_DCI_FORMAT_0_0 || !current_BWP->srs_Config)
+    return 0;
+  const NR_sched_srs_t *sched_srs = &UE->sched_srs;
+  const int offset = sched_srs->aperiodic_sched.aperiodic_slotOffset ? *sched_srs->aperiodic_sched.aperiodic_slotOffset : 0;
+  return offset == k2 ? sched_srs->aperiodic_sched.aperiodic_ResourceTrigger : 0;
+}
+
 bool nr_schedule_aperiodic_srs(gNB_MAC_INST *nrmac, nr_cell_sched_t *cell, NR_UE_info_t *UE, int sched_frame, int sched_slot, int k2, int sched_srs)
 {
   NR_UE_UL_BWP_t *current_BWP = &UE->current_UL_BWP;

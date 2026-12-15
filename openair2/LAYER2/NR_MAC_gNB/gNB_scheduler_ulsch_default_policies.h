@@ -29,6 +29,14 @@ int nr_ul_beam_select_default(NR_beam_info_t *beam_info,
 
 void nr_ul_mcs_select_default(const nr_cell_sched_t *cell, nr_ul_candidate_t *candidates, int n_candidates);
 
+int nr_aperiodic_srs_trigger_default(gNB_MAC_INST *mac,
+                                     nr_cell_sched_t *cell,
+                                     nr_ul_candidate_t *candidates,
+                                     int n_cand,
+                                     frame_t sched_frame,
+                                     slot_t sched_slot,
+                                     int k2);
+
 int nr_ul_proportional_fair(const nr_ul_sched_params_t *params, nr_ul_candidate_t *candidates, int n_candidates);
 
 #endif /* GNB_SCHEDULER_ULSCH_DEFAULT_POLICIES_H */

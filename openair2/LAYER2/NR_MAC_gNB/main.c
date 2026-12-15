@@ -15,6 +15,7 @@
 #include "NR_DRB-ToAddMod.h"
 #include "NR_DRB-ToAddModList.h"
 #include "mac_proto.h"
+#include "nr_sched_registries.h"
 #include "mac_rrc_ul.h"
 #include "nr_mac_gNB.h"
 #include "common/utils/utils.h"
@@ -281,6 +282,8 @@ gNB_MAC_INST *mac_top_init_gNB(ngran_node_t node_type, const nr_rlc_configuratio
   nrmac->ul_beam_select = nr_ul_beam_select_default;
   nrmac->ul_mcs_select = nr_ul_mcs_select_default;
   nrmac->ul_rb_alloc = nr_ul_proportional_fair;
+  nrmac->aperiodic_srs_trigger = nr_aperiodic_srs_trigger_default;
+  nrmac->ul_candidate_request = ul_candidate_request_lookup("none");
 
   nrmac->dl_lcid_alloc = nr_dl_lcid_alloc_default;
 

@@ -59,6 +59,27 @@
 #define MACRLC_STATS_MAX_UE                  "stats_max_ue"
 #define MACRLC_SPATIAL_STREAM_IDX            "spatial_stream_index"
 
+/* Scheduler-policy YAML key names, one per dispatch point in nr_sched_registries.h.
+ * Selects a registered policy at runtime; lookup happens in nr_sched_registries.c. */
+#define MACRLC_DL_RB_ALLOC_POLICY               "dl_rb_alloc_policy"
+#define MACRLC_DL_MCS_SELECT_POLICY             "dl_mcs_select_policy"
+#define MACRLC_DL_BEAM_SELECT_POLICY            "dl_beam_select_policy"
+#define MACRLC_DL_TDA_SELECT_POLICY             "dl_tda_select_policy"
+#define MACRLC_DL_RI_PMI_SELECT_POLICY          "dl_ri_pmi_select_policy"
+#define MACRLC_DL_LCID_ALLOC_POLICY             "dl_lcid_alloc_policy"
+#define MACRLC_PRE_PROCESSOR_DL_POLICY          "pre_processor_dl_policy"
+#define MACRLC_UL_RB_ALLOC_POLICY               "ul_rb_alloc_policy"
+#define MACRLC_UL_MCS_SELECT_POLICY             "ul_mcs_select_policy"
+#define MACRLC_UL_BEAM_SELECT_POLICY            "ul_beam_select_policy"
+#define MACRLC_UL_TDA_SELECT_POLICY             "ul_tda_select_policy"
+#define MACRLC_UL_RI_TPMI_SELECT_POLICY         "ul_ri_tpmi_select_policy"
+#define MACRLC_APERIODIC_SRS_TRIGGER_POLICY     "aperiodic_srs_trigger_policy"
+#define MACRLC_PRE_PROCESSOR_UL_POLICY          "pre_processor_ul_policy"
+#define MACRLC_UL_CANDIDATE_REQUEST_POLICY      "ul_candidate_request_policy"
+#define MACRLC_DL_TX_OBSERVERS                  "dl_tx_observers"
+#define MACRLC_SRS_OBSERVERS                    "srs_observers"
+#define MACRLC_UL_GRANT_RESULT_OBSERVERS        "ul_grant_result_observers"
+
 #define HLP_MACRLC_UL_PRBBLACK "SNR threshold to decide whether a PRB will be blacklisted or not"
 #define HLP_MACRLC_DL_BLER_UP "Upper threshold of BLER to decrease DL MCS"
 #define HLP_MACRLC_DL_BLER_LO "Lower threshold of BLER to increase DL MCS"
@@ -82,6 +103,8 @@
 #define HLP_MACRLC_PUSCH_RSSI_THRESHOLD "Limits PUSCH TPC commands based on RSSI to prevent ADC railing. Value range [-1280, 0], unit 0.1 dBm/dBFS"
 #define HLP_MACRLC_PUCCH_RSSI_THRESHOLD "Limits PUCCH TPC commands based on RSSI to prevent ADC railing. Value range [-1280, 0], unit 0.1 dBm/dBFS"
 #define HLP_MACRLC_STATS_MAX_UE "Maximum number of UEs before disabling periodical output (0 to disable)"
+#define HLP_SCHED_POLICY "Name of scheduler policy (registered via SCHED_REGISTRY_ADD; unknown names abort and log the registered set)"
+#define HLP_SCHED_OBSERVERS "List of scheduler observer names to attach (registered via SCHED_REGISTRY_ADD; empty/absent = none attached)"
 #define HLP_MACRLC_SPATIAL_STREAM_INDEX "Array of RU antenna ports / eAxCIDs to be used by L1. This may only be applicable for MU-MIMO. Value range [0, 15]"
 
 /*-------------------------------------------------------------------------------------------------------------------------------------------------------*/
@@ -135,6 +158,24 @@
                                                                                0, .uptr=NULL,   .defintarrayval=0,          TYPE_INTARRAY,0}, \
   {MACRLC_ANALOG_BEAMFORMING_REMOVED,  NULL,                     0, .strptr=NULL, .defstrval=NULL,            TYPE_STRING,  0}, \
   {MACRLC_BEAM_WEIGHTS_LIST_REMOVED,   NULL,                     0, .iptr=NULL,   .defintarrayval=0,          TYPE_INTARRAY,0}, \
+  {MACRLC_DL_RB_ALLOC_POLICY,            HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="proportional_fair", TYPE_STRING, 0}, \
+  {MACRLC_DL_MCS_SELECT_POLICY,          HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_DL_BEAM_SELECT_POLICY,         HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_DL_TDA_SELECT_POLICY,          HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_DL_RI_PMI_SELECT_POLICY,       HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_DL_LCID_ALLOC_POLICY,          HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_PRE_PROCESSOR_DL_POLICY,       HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_UL_RB_ALLOC_POLICY,            HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="proportional_fair", TYPE_STRING, 0}, \
+  {MACRLC_UL_MCS_SELECT_POLICY,          HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_UL_BEAM_SELECT_POLICY,         HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_UL_TDA_SELECT_POLICY,          HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_UL_RI_TPMI_SELECT_POLICY,      HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_APERIODIC_SRS_TRIGGER_POLICY,  HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_PRE_PROCESSOR_UL_POLICY,       HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="default", TYPE_STRING, 0}, \
+  {MACRLC_UL_CANDIDATE_REQUEST_POLICY,   HLP_SCHED_POLICY, 0, .strptr=NULL, .defstrval="none", TYPE_STRING, 0}, \
+  {MACRLC_DL_TX_OBSERVERS,               HLP_SCHED_OBSERVERS, 0, .strlistptr=NULL, .defstrlistval=NULL, TYPE_STRINGLIST, 0}, \
+  {MACRLC_UL_GRANT_RESULT_OBSERVERS,     HLP_SCHED_OBSERVERS, 0, .strlistptr=NULL, .defstrlistval=NULL, TYPE_STRINGLIST, 0}, \
+  {MACRLC_SRS_OBSERVERS,                 HLP_SCHED_OBSERVERS, 0, .strlistptr=NULL, .defstrlistval=NULL, TYPE_STRINGLIST, 0}, \
 }
 // clang-format off
 
@@ -184,6 +225,24 @@
   { .s2 = { NULL } }, /* Spatial stream index */ \
   { .s5 = { NULL } }, /* removed set_analog_beamforming */ \
   { .s5 = { NULL } }, /* removed beam_weights */ \
+  { .s5 = { NULL } }, /* dl_rb_alloc_policy */ \
+  { .s5 = { NULL } }, /* dl_mcs_select_policy */ \
+  { .s5 = { NULL } }, /* dl_beam_select_policy */ \
+  { .s5 = { NULL } }, /* dl_tda_select_policy */ \
+  { .s5 = { NULL } }, /* dl_ri_pmi_select_policy */ \
+  { .s5 = { NULL } }, /* dl_lcid_alloc_policy */ \
+  { .s5 = { NULL } }, /* pre_processor_dl_policy */ \
+  { .s5 = { NULL } }, /* ul_rb_alloc_policy */ \
+  { .s5 = { NULL } }, /* ul_mcs_select_policy */ \
+  { .s5 = { NULL } }, /* ul_beam_select_policy */ \
+  { .s5 = { NULL } }, /* ul_tda_select_policy */ \
+  { .s5 = { NULL } }, /* ul_ri_tpmi_select_policy */ \
+  { .s5 = { NULL } }, /* aperiodic_srs_trigger_policy */ \
+  { .s5 = { NULL } }, /* pre_processor_ul_policy */ \
+  { .s5 = { NULL } }, /* ul_candidate_request_policy */ \
+  { .s5 = { NULL } }, /* dl_tx_observers */ \
+  { .s5 = { NULL } }, /* ul_grant_result_observers */ \
+  { .s5 = { NULL } }, /* srs_observers */ \
 }
 
 /*---------------------------------------------------------------------------------------------------------------------------------------------------------*/

@@ -1058,6 +1058,12 @@ static NR_ZP_CSI_RS_Resource_t *find_zp_csi_res(NR_PDSCH_Config_t *pdsch_Config,
   return NULL;
 }
 
+static void notify_dl_tx_observers(gNB_MAC_INST *mac, const nr_dl_tx_event_t *event)
+{
+  for (int oi = 0; oi < mac->n_dl_tx_observers; oi++)
+    mac->dl_tx_observers[oi](mac, event);
+}
+
 static void generate_dl_mac_pdu(gNB_MAC_INST *mac,
                                 NR_UE_info_t *UE,
                                 NR_UE_harq_t *harq,
@@ -1103,6 +1109,16 @@ static void generate_dl_mac_pdu(gNB_MAC_INST *mac,
       T_INT(current_harq_pid),
       T_INT(harq->round),
       T_BUFFER(harq->transportBlock.buf, TBS));
+    notify_dl_tx_observers(mac,
+                           &(nr_dl_tx_event_t){.rnti = rnti,
+                                               .frame = frame,
+                                               .slot = slot,
+                                               .harq_pid = current_harq_pid,
+                                               .round = harq->round,
+                                               .is_retx = true,
+                                               .tb_size = TBS,
+                                               .rb_size = sched_pdsch->rbSize,
+                                               .mcs = sched_pdsch->mcs});
     UE->mac_stats.dl.total_rbs_retx += sched_pdsch->rbSize;
     mac->mac_stats.dl.used_prb_aggregate += sched_pdsch->rbSize;
   } else { /* initial transmission */
@@ -1185,8 +1201,10 @@ static void generate_dl_mac_pdu(gNB_MAC_INST *mac,
 
     stop_meas(&candidate->UE->pcell->rlc_data_req);
 
+    uint32_t padding_bytes = 0;
     // Add padding header and zero rest out if there is space left
     if (bufEnd - buf > 0) {
+      padding_bytes = bufEnd - buf - 1;
       NR_MAC_SUBHEADER_FIXED *padding = (NR_MAC_SUBHEADER_FIXED *)buf;
       padding->R = 0;
       padding->LCID = DL_SCH_LCID_PADDING;
@@ -1230,6 +1248,18 @@ static void generate_dl_mac_pdu(gNB_MAC_INST *mac,
       T_INT(current_harq_pid),
       T_BUFFER(harq->transportBlock.buf, TBS));
     T(T_GNB_MAC_DL, T_INT(rnti), T_INT(frame), T_INT(slot), T_INT(sched_pdsch->mcs), T_INT(TBS));
+    notify_dl_tx_observers(mac,
+                           &(nr_dl_tx_event_t){.rnti = rnti,
+                                               .frame = frame,
+                                               .slot = slot,
+                                               .harq_pid = current_harq_pid,
+                                               .round = harq->round,
+                                               .is_retx = false,
+                                               .tb_size = TBS,
+                                               .sdu_bytes = dlsch_total_bytes,
+                                               .padding_bytes = padding_bytes,
+                                               .rb_size = sched_pdsch->rbSize,
+                                               .mcs = sched_pdsch->mcs});
   }
 }
 

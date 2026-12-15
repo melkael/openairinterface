@@ -21,6 +21,39 @@
 /* A UE with no more bytes pending than this is served by a default grant. */
 #define NR_UL_SMALL_BSR_BYTES 100
 
+/* Default aperiodic-SRS trigger: per-UE periodic timer.  A candidate sounds
+ * when aperiodic SRS is configured, the DCI format carries an SRS-request
+ * field (0_1), the target slot is a full UL slot, its timer has expired, and
+ * the aperiodic resource set's slotOffset matches the PUSCH k2; the timer
+ * restarts when the sounding is actually dispatched
+ * (nr_schedule_aperiodic_srs).  All UEs share the same SRS symbols, so at
+ * most one UE sounds per slot. */
+int nr_aperiodic_srs_trigger_default(gNB_MAC_INST *mac,
+                                     nr_cell_sched_t *cell,
+                                     nr_ul_candidate_t *candidates,
+                                     int n_cand,
+                                     frame_t sched_frame,
+                                     slot_t sched_slot,
+                                     int k2)
+{
+  (void)mac;
+  (void)sched_frame;
+  if (!nr_aperiodic_srs_slot_ok(cell, sched_slot))
+    return 0;
+
+  FOR_EACH_CANDIDATE(cand, candidates, n_cand)
+  {
+    if (cand->is_retx || !nr_timer_expired(&cand->UE->sched_srs.aperiodic_sched.aperiodic_srs_timer))
+      continue;
+    const int trigger = nr_aperiodic_srs_trigger_state(cell, cand->UE, k2);
+    if (trigger > 0) {
+      cand->sched_srs = trigger;
+      return 1;
+    }
+  }
+  return 0;
+}
+
 /* Default UL RI/TPMI selector: reads rank and TPMI from SRS feedback.
  * A custom impl can compute joint (rank, TPMI) from the H matrix on the candidates. */
 void nr_ul_ri_tpmi_select_default(gNB_MAC_INST *mac, nr_ul_candidate_t *cands, int n_cand)
@@ -133,10 +166,13 @@ int nr_ul_tda_select_default(gNB_MAC_INST *mac,
   return n_valid;
 }
 
-/* A helper function to determine if a UE needs a default grant. */
+/* A helper function to determine if a UE needs a default grant. Candidates
+ * requested by a dApp without known payload (e.g., proactive grants) also
+ * receive the default grant. */
 static bool needs_default_grant(const nr_ul_candidate_t *c)
 {
-  return c->sched_long_inactivity || (c->pending_bytes <= NR_UL_SMALL_BSR_BYTES && c->sr_cnt > 0);
+  return c->sched_long_inactivity || (c->pending_bytes <= NR_UL_SMALL_BSR_BYTES && c->sr_cnt > 0)
+         || (c->pending_bytes == 0 && c->requested_by_dapp);
 }
 
 /* Orders the candidates the way nr_ul_proportional_fair() allocates them:
