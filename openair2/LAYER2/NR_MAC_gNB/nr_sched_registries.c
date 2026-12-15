@@ -7,6 +7,8 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "nr_sched_registries.h"
 #include "common/config/config_userapi.h"
 #include "common/utils/LOG/log.h"
@@ -102,10 +104,42 @@ void nr_sched_configure_policies(gNB_MAC_INST *nrmac, const paramdef_t *params, 
   NR_SCHED_OBSERVERS_LIST(NR_SCHED_OBSERVER_LOOKUP)
 #undef NR_SCHED_OBSERVER_LOOKUP
 
+  const paramdef_t *sp = gpd(params, num_params, "sched_params");
+  nrmac->n_sched_params = sp->numelt;
+  nrmac->sched_params = sp->numelt > 0 ? calloc_or_fail(sp->numelt, sizeof(*nrmac->sched_params)) : NULL;
+  for (int i = 0; i < sp->numelt; i++) {
+    AssertFatal(strchr(sp->strlistptr[i], '='), "sched_params entry '%s' is not of the form key=value\n", sp->strlistptr[i]);
+    nrmac->sched_params[i] = strdup(sp->strlistptr[i]);
+    LOG_I(NR_MAC, "scheduler parameter: %s\n", nrmac->sched_params[i]);
+  }
+
   if (get_softmodem_params()->phy_test) {
     nrmac->pre_processor_dl = pre_processor_dl_lookup("phytest");
     nrmac->pre_processor_ul = pre_processor_ul_lookup("phytest");
     AssertFatal(nrmac->pre_processor_dl && nrmac->pre_processor_ul, "phy_test: pre_processor_dl/ul 'phytest' not registered\n");
     LOG_I(NR_MAC, "phy_test: pre_processor_{dl,ul} forced to phytest\n");
   }
+}
+
+const char *nr_sched_param_str(const gNB_MAC_INST *nrmac, const char *key, const char *def)
+{
+  const size_t len = strlen(key);
+  for (int i = 0; i < nrmac->n_sched_params; i++) {
+    const char *p = nrmac->sched_params[i];
+    if (strncmp(p, key, len) == 0 && p[len] == '=')
+      return p + len + 1;
+  }
+  return def;
+}
+
+int nr_sched_param_int(const gNB_MAC_INST *nrmac, const char *key, int def)
+{
+  const char *v = nr_sched_param_str(nrmac, key, NULL);
+  return v ? atoi(v) : def;
+}
+
+double nr_sched_param_double(const gNB_MAC_INST *nrmac, const char *key, double def)
+{
+  const char *v = nr_sched_param_str(nrmac, key, NULL);
+  return v ? atof(v) : def;
 }

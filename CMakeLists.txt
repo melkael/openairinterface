@@ -1347,6 +1347,7 @@ target_link_libraries(L2_LTE PRIVATE asn1_lte_rrc_hdrs asn1_nr_rrc_hdrs)
 # references the policy functions directly. Drop a new file in here to add one.
 add_library(nr_sched_dapps STATIC
   ${NR_GNB_MAC_DIR}/gNB_scheduler_auguste.c
+  ${NR_GNB_MAC_DIR}/gNB_scheduler_grant_stats.c
 )
 target_link_libraries(nr_sched_dapps PRIVATE asn1_nr_rrc_hdrs asn1_lte_rrc_hdrs)
 

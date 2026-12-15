@@ -1287,11 +1287,20 @@ typedef struct {
 typedef void (*nr_ul_grant_result_observer_fn)(gNB_MAC_INST *mac, const nr_ul_grant_result_t *result);
 
 /// Observation emitted when an SRS indication (channel estimate) for a UE
-/// reaches the MAC.  frame/slot is the slot in which the UE sounded.
+/// reaches the MAC.  frame/slot is the slot in which the UE sounded.  For
+/// codebook-usage SRS, the normalized channel matrix is attached (else
+/// channel_matrix is NULL); element (ue port u, gNB antenna g, PRG p) is at
+/// index (u * num_gnb_antennas + g) * num_prgs + p, as c8_t if iq_repr == 0,
+/// else as c16_t.
 typedef struct {
   rnti_t rnti;
   frame_t frame;
   slot_t slot;
+  const void *channel_matrix;
+  int iq_repr;
+  int num_gnb_antennas;
+  int num_ue_ports;
+  int num_prgs;
 } nr_srs_event_t;
 
 /// Observer invoked for each non-null SRS report.
@@ -1569,6 +1578,10 @@ typedef struct gNB_MAC_INST_s {
   int n_ul_grant_result_observers;
   nr_srs_observer_fn srs_observers[NR_SCHED_MAX_OBSERVERS];
   int n_srs_observers;
+  /// Generic "key=value" parameters for the selected policies and dApps
+  /// (MACRLCs.sched_params), read with nr_sched_param_*()
+  char **sched_params;
+  int n_sched_params;
 
   nr_rlc_configuration_t rlc_config;
 

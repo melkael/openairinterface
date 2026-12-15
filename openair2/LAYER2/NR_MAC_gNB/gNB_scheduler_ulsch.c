@@ -1659,9 +1659,7 @@ void handle_nr_srs_measurements(gNB_MAC_INST *nrmac,
     return;
   }
 
-  const nr_srs_event_t srs_event = {.rnti = srs_ind->rnti, .frame = frame, .slot = slot};
-  for (int oi = 0; oi < nrmac->n_srs_observers; oi++)
-    nrmac->srs_observers[oi](nrmac, &srs_event);
+  nr_srs_event_t srs_event = {.rnti = srs_ind->rnti, .frame = frame, .slot = slot};
 
   if (srs_ind->timing_advance_offset == 0xFFFF) {
     LOG_W(NR_MAC, "Invalid timing advance offset for RNTI %04x\n", srs_ind->rnti);
@@ -1720,6 +1718,8 @@ void handle_nr_srs_measurements(gNB_MAC_INST *nrmac,
 #endif
 
       sprintf(stats->srs_stats, "UL-SNR %i dB", wide_band_snr_dB);
+      for (int oi = 0; oi < nrmac->n_srs_observers; oi++)
+        nrmac->srs_observers[oi](nrmac, &srs_event);
 
       const int ul_prbblack_SNR_threshold = cell->radio_config.ul_prbblack_SNR_threshold;
       uint16_t *ulprbbl = cell->ulprbbl;
@@ -1767,6 +1767,14 @@ void handle_nr_srs_measurements(gNB_MAC_INST *nrmac,
         }
       }
 #endif
+
+      srs_event.channel_matrix = nr_srs_channel_iq_matrix.channel_matrix;
+      srs_event.iq_repr = nr_srs_channel_iq_matrix.normalized_iq_representation;
+      srs_event.num_gnb_antennas = nr_srs_channel_iq_matrix.num_gnb_antenna_elements;
+      srs_event.num_ue_ports = nr_srs_channel_iq_matrix.num_ue_srs_ports;
+      srs_event.num_prgs = nr_srs_channel_iq_matrix.num_prgs;
+      for (int oi = 0; oi < nrmac->n_srs_observers; oi++)
+        nrmac->srs_observers[oi](nrmac, &srs_event);
 
       NR_UE_sched_ctrl_t *sched_ctrl = &UE->UE_sched_ctrl;
       NR_UE_UL_BWP_t *current_BWP = &UE->current_UL_BWP;

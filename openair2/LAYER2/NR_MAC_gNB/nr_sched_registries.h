@@ -87,4 +87,11 @@ NR_SCHED_OBSERVERS_LIST(NR_SCHED_OBSERVER_DECLARE)
  * once from RCconfig_nr_macrlc(): the policies are gNB-wide. */
 void nr_sched_configure_policies(gNB_MAC_INST *nrmac, const paramdef_t *params, int num_params);
 
+/* Generic policy parameters (MACRLCs.sched_params = ("key=value", ...)).
+ * Policies namespace their keys, e.g. "auguste.tw".  Return the value of key,
+ * or def if it is not configured. */
+const char *nr_sched_param_str(const gNB_MAC_INST *nrmac, const char *key, const char *def);
+int nr_sched_param_int(const gNB_MAC_INST *nrmac, const char *key, int def);
+double nr_sched_param_double(const gNB_MAC_INST *nrmac, const char *key, double def);
+
 #endif /* NR_SCHED_REGISTRIES_H */

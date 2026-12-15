@@ -78,6 +78,7 @@
 #define MACRLC_UL_CANDIDATE_REQUEST_POLICY      "ul_candidate_request_policy"
 #define MACRLC_DL_TX_OBSERVERS                  "dl_tx_observers"
 #define MACRLC_SRS_OBSERVERS                    "srs_observers"
+#define MACRLC_SCHED_PARAMS                     "sched_params"
 #define MACRLC_UL_GRANT_RESULT_OBSERVERS        "ul_grant_result_observers"
 
 #define HLP_MACRLC_UL_PRBBLACK "SNR threshold to decide whether a PRB will be blacklisted or not"
@@ -104,6 +105,7 @@
 #define HLP_MACRLC_PUCCH_RSSI_THRESHOLD "Limits PUCCH TPC commands based on RSSI to prevent ADC railing. Value range [-1280, 0], unit 0.1 dBm/dBFS"
 #define HLP_MACRLC_STATS_MAX_UE "Maximum number of UEs before disabling periodical output (0 to disable)"
 #define HLP_SCHED_POLICY "Name of scheduler policy (registered via SCHED_REGISTRY_ADD; unknown names abort and log the registered set)"
+#define HLP_SCHED_PARAMS "List of \"key=value\" parameters for the selected scheduler policies and dApps (e.g. \"auguste.tw=1\")"
 #define HLP_SCHED_OBSERVERS "List of scheduler observer names to attach (registered via SCHED_REGISTRY_ADD; empty/absent = none attached)"
 #define HLP_MACRLC_SPATIAL_STREAM_INDEX "Array of RU antenna ports / eAxCIDs to be used by L1. This may only be applicable for MU-MIMO. Value range [0, 15]"
 
@@ -176,6 +178,7 @@
   {MACRLC_DL_TX_OBSERVERS,               HLP_SCHED_OBSERVERS, 0, .strlistptr=NULL, .defstrlistval=NULL, TYPE_STRINGLIST, 0}, \
   {MACRLC_UL_GRANT_RESULT_OBSERVERS,     HLP_SCHED_OBSERVERS, 0, .strlistptr=NULL, .defstrlistval=NULL, TYPE_STRINGLIST, 0}, \
   {MACRLC_SRS_OBSERVERS,                 HLP_SCHED_OBSERVERS, 0, .strlistptr=NULL, .defstrlistval=NULL, TYPE_STRINGLIST, 0}, \
+  {MACRLC_SCHED_PARAMS,                  HLP_SCHED_PARAMS,    0, .strlistptr=NULL, .defstrlistval=NULL, TYPE_STRINGLIST, 0}, \
 }
 // clang-format off
 
@@ -243,6 +246,7 @@
   { .s5 = { NULL } }, /* dl_tx_observers */ \
   { .s5 = { NULL } }, /* ul_grant_result_observers */ \
   { .s5 = { NULL } }, /* srs_observers */ \
+  { .s5 = { NULL } }, /* sched_params */ \
 }
 
 /*---------------------------------------------------------------------------------------------------------------------------------------------------------*/
