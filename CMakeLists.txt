@@ -1342,6 +1342,14 @@ target_link_libraries(MAC_UE_NR PRIVATE asn1_lte_rrc_hdrs asn1_nr_rrc_hdrs nr_cs
 add_library(L2_LTE ${L2_LTE_SRC})
 target_link_libraries(L2_LTE PRIVATE asn1_lte_rrc_hdrs asn1_nr_rrc_hdrs)
 
+# Optional scheduler policies and dApps: nr-softmodem links this archive with
+# --whole-archive so the SCHED_REGISTRY_ADD constructors fire although nothing
+# references the policy functions directly. Drop a new file in here to add one.
+add_library(nr_sched_dapps STATIC
+  ${NR_GNB_MAC_DIR}/gNB_scheduler_auguste.c
+)
+target_link_libraries(nr_sched_dapps PRIVATE asn1_nr_rrc_hdrs asn1_lte_rrc_hdrs)
+
 add_library(L2_NR
   ${L2_NR_SRC}
   ${MAC_NR_SRC}
@@ -1837,7 +1845,10 @@ target_link_libraries(nr-softmodem PRIVATE
   ngap s1ap L2_LTE_NR L2_NR MAC_NR_COMMON nfapi_nr_vnf_lib nfapi_pnf_lib nfapi_user_lib nfapi_lte_user_lib nfapi_nr_user_lib SIMU
   x2ap f1ap m2ap m3ap e1ap radio_common
   time_management softmodem_common nrppa
-  -Wl,--end-group dl)
+  -Wl,--end-group dl
+  # Force-link the optional scheduler dApps so their SCHED_REGISTRY_ADD
+  # constructors run (nothing references the dApp functions directly).
+  -Wl,--whole-archive nr_sched_dapps -Wl,--no-whole-archive)
 
 target_link_libraries(nr-softmodem PRIVATE nr_up_direct)
 
