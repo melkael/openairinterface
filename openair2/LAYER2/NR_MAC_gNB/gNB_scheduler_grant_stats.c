@@ -8,6 +8,9 @@
  * increase of `grants` divided by the number of UL slots in that interval.
  * One line per UE every 100 frames (1 s at 30 kHz):
  *   GRANTSTATS,<rnti>,<frame>,<grants>,<empty>,<user_bytes>
+ * With sched_params "grant_stats.trace=1", additionally one line per decoded
+ * grant carrying user data:
+ *   GRANT,<rnti>,<frame>,<slot>,<round>,<tb_size>,<user_bytes>,<requested_by_dapp>
  */
 
 #include "common/utils/LOG/log.h"
@@ -26,7 +29,19 @@ static grant_stats_ue_t grant_stats[MAX_MOBILES_PER_GNB];
 
 static void grant_stats_on_ul_grant_result(gNB_MAC_INST *mac, const nr_ul_grant_result_t *result)
 {
-  (void)mac;
+  static int trace = -1;
+  if (trace < 0)
+    trace = nr_sched_param_int(mac, "grant_stats.trace", 0);
+  if (trace && result->crc_ok && result->user_bytes > 0)
+    LOG_I(NR_MAC,
+          "GRANT,%04x,%d,%d,%d,%u,%u,%d\n",
+          result->rnti,
+          result->frame,
+          result->slot,
+          result->round,
+          result->tb_size,
+          result->user_bytes,
+          result->requested_by_dapp);
   grant_stats_ue_t *s = NULL;
   for (int i = 0; i < MAX_MOBILES_PER_GNB && !s; i++)
     if (grant_stats[i].rnti == result->rnti)

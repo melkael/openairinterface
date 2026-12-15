@@ -1317,6 +1317,10 @@ typedef struct {
   int k2; ///< PUSCH delay of the grant that would serve this candidate
   uint32_t pending_bytes;
   bool normally_required;
+  /// Output: payload the dApp expects for a candidate it requests while no
+  /// buffer is known (pending_bytes == 0), so that the grant is sized for it
+  /// ("virtual buffer").  Left at 0, the candidate gets the default grant.
+  uint32_t *requested_bytes;
 } nr_ul_candidate_context_t;
 
 /// Candidate-set policy invoked once for every structurally eligible

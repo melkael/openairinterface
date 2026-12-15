@@ -2890,6 +2890,7 @@ static int collect_ul_candidates(gNB_MAC_INST *mac,
      * send a BSR. On top, the candidate-request dApp may independently request
      * the UE (e.g., a proactive grant). */
     const bool normally_required = B > 0 || sched_ctrl->sr_cnt > 0 || long_inactivity;
+    uint32_t dapp_bytes = 0;
     const nr_ul_candidate_context_t dapp_context = {
         .UE = UE,
         .rnti = UE->rnti,
@@ -2898,6 +2899,7 @@ static int collect_ul_candidates(gNB_MAC_INST *mac,
         .k2 = k2,
         .pending_bytes = B,
         .normally_required = normally_required,
+        .requested_bytes = &dapp_bytes,
     };
     const bool requested_by_dapp = mac->ul_candidate_request(mac, &dapp_context);
     if (!normally_required && !requested_by_dapp)
@@ -2912,7 +2914,7 @@ static int collect_ul_candidates(gNB_MAC_INST *mac,
     cand.retx_harq_pid = -1;
     cand.sched_long_inactivity = long_inactivity;
     cand.requested_by_dapp = requested_by_dapp;
-    cand.pending_bytes = B;
+    cand.pending_bytes = requested_by_dapp ? max(B, dapp_bytes) : B;
     cand.bler = sched_ctrl->ul_bler_stats.bler;
     cand.bler_updated = bler_updated;
     cand.current_mcs = sched_ctrl->ul_bler_stats.mcs;

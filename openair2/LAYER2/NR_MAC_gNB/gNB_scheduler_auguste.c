@@ -65,6 +65,7 @@ typedef struct {
   int regression_skip;
   int regression_max_rtt;
   int min_bytes;
+  int initial_bytes;
   int tw;
   int last_n;
   bool fallback;
@@ -155,6 +156,14 @@ typedef struct {
   auguste_dl_sample_t dl_history[AUGUSTE_DL_HISTORY];
   uint8_t dl_count;
   uint8_t dl_next;
+
+  /// expected UL payload (slowly decaying peak of the size of UL bursts,
+  /// i.e. data arrivals less than a TDD period apart), to size proactive grants
+  double size_est;
+  uint32_t burst_bytes;
+  uint32_t burst_last_abs;
+  uint32_t burst_first_abs;
+  bool burst_first_dapp;
 
   /* learner state */
   bool ewma_valid;
@@ -341,6 +350,7 @@ static const auguste_cfg_t *auguste_load_config(const gNB_MAC_INST *mac)
   c->regression_skip = nr_sched_param_int(mac, "auguste.regression_skip", 10);
   c->regression_max_rtt = nr_sched_param_int(mac, "auguste.regression_max_rtt", 450);
   c->min_bytes = nr_sched_param_int(mac, "auguste.min_bytes", 200);
+  c->initial_bytes = nr_sched_param_int(mac, "auguste.initial_bytes", 400);
   c->tw = nr_sched_param_int(mac, "auguste.tw", 1);
   c->last_n = nr_sched_param_int(mac, "auguste.n", 2);
   c->fallback = nr_sched_param_int(mac, "auguste.fallback", 1) != 0;
@@ -557,12 +567,29 @@ static void auguste_on_ul_grant_result(gNB_MAC_INST *mac, const nr_ul_grant_resu
   if (!result->crc_ok)
     return;
 
-  if (result->round == 0 && result->user_bytes > cfg->min_bytes) {
-    ue->last_reception_abs = now;
-    ue->last_reception_valid = true;
-    if (ue->phase == AUGUSTE_IDLE)
-      auguste_transition(cfg, ue, AUGUSTE_LEARNING, "traffic resumed");
-    auguste_update_from_arrival(cfg, fs, ue, result, now);
+  /* An UL packet may be split over several grants: data arrivals less than a
+   * TDD period apart form a burst, and the arrival is the burst's first
+   * grant, once the burst exceeds min_bytes. */
+  if (result->user_bytes > 0) {
+    const bool same_burst = ue->burst_bytes > 0
+                            && auguste_slot_distance(now, ue->burst_last_abs, auguste_cycle_slots(fs)) < fs->numb_slots_period;
+    const uint32_t before = same_burst ? ue->burst_bytes : 0;
+    if (!same_burst) {
+      ue->burst_first_abs = now;
+      ue->burst_first_dapp = result->requested_by_dapp && result->round == 0;
+    }
+    ue->burst_bytes = before + result->user_bytes;
+    ue->burst_last_abs = now;
+    ue->size_est = fmax(ue->burst_bytes, 0.98 * ue->size_est);
+
+    if (before <= cfg->min_bytes && ue->burst_bytes > cfg->min_bytes) {
+      ue->last_reception_abs = ue->burst_first_abs;
+      ue->last_reception_valid = true;
+      if (ue->phase == AUGUSTE_IDLE)
+        auguste_transition(cfg, ue, AUGUSTE_LEARNING, "traffic resumed");
+      const nr_ul_grant_result_t first = {.requested_by_dapp = ue->burst_first_dapp};
+      auguste_update_from_arrival(cfg, fs, ue, &first, ue->burst_first_abs);
+    }
     return;
   }
 
@@ -802,6 +829,9 @@ static bool auguste_should_add_ul_candidate(gNB_MAC_INST *mac, const nr_ul_candi
   const uint32_t cycle = auguste_cycle_slots(fs);
 
   ue->srs.want = false;
+  /* size proactive grants for the expected payload plus MAC headers/BSR */
+  const uint32_t expected = ue->size_est > 0 ? ue->size_est : cfg->initial_bytes;
+  *context->requested_bytes = expected + expected / 8 + 16;
 
   if (ue->phase == AUGUSTE_LEARNING && ue->last_reception_valid
       && auguste_slot_distance(now, ue->last_reception_abs, cycle) > cfg->idle_timeout)
@@ -856,6 +886,7 @@ static bool auguste_should_add_ul_candidate(gNB_MAC_INST *mac, const nr_ul_candi
      * the first one within one period of the lead deadline */
     if (ahead <= cycle / 2 && ahead >= lead && ahead < lead + period) {
       auguste_want_srs(&ue->srs, now, window, true, false, false);
+      *context->requested_bytes = 0; // no data expected yet: default grant
       return true; // pre-sounding grant
     }
     /* too late to pre-sound: sound with the first proactive grant, so that at
