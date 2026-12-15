@@ -52,6 +52,7 @@ typedef enum {
   AUGUSTE_SRS_OFF = 0, // OAI's default aperiodic-SRS trigger
   AUGUSTE_SRS_PRESOUND,
   AUGUSTE_SRS_PERIODIC,
+  AUGUSTE_SRS_DENSE, // every srs_period slots, regardless of traffic
 } auguste_srs_mode_t;
 
 typedef struct auguste_learner_s auguste_learner_t;
@@ -86,14 +87,14 @@ typedef enum {
 } auguste_phase_t;
 
 typedef struct {
-  uint32_t abs_slot;
+  int64_t abs_slot;
   uint32_t bytes;
 } auguste_dl_sample_t;
 
 /* channel estimate of one SRS occasion, element (u, g, p) as in nr_srs_event_t */
 typedef struct {
   bool valid;
-  uint32_t tx_abs;
+  int64_t tx_abs;
   int n_ant; // num_ue_ports * num_gnb_antennas
   int n_prg;
   c32_t *h;
@@ -103,29 +104,33 @@ typedef struct {
 typedef struct {
   /// a sounding was requested for the PUSCH slot want_abs
   bool want;
-  uint32_t want_abs;
-  uint32_t want_window;
+  int64_t want_abs;
+  int64_t want_window;
   bool want_late;
   bool want_ops; // operational: the scheduler may use the estimate
   bool want_ref; // reference: ground truth at the window, for the measurement
   /// last operational SRS (pre-sounding or periodic), sounding in tx_abs
   bool valid;
-  uint32_t window;
-  uint32_t tx_abs;
+  int64_t window;
+  int64_t tx_abs;
   bool late;
   bool rx_ok;
-  uint32_t last_ops_abs;
+  int64_t last_ops_abs;
   bool last_ops_valid;
+  /// recent operational SRS occasions: their reports arrive several slots
+  /// after the next occasion may already have been triggered
+  int64_t ops_tx[16];
+  uint8_t ops_tx_next;
   /// reference SRS of the current window
   bool ref_valid;
-  uint32_t ref_tx_abs;
+  int64_t ref_tx_abs;
   /// estimates
   auguste_chan_t ops_h; // latest operational estimate received
   auguste_chan_t dec_h; // estimate available at the first DCI of the window
-  uint32_t dec_window;
+  int64_t dec_window;
   /// last window for which the freshness at the first proactive DCI was accounted
   bool reported_valid;
-  uint32_t reported_window;
+  int64_t reported_window;
   /// statistics
   uint32_t n_windows;
   uint32_t n_ready;
@@ -133,6 +138,8 @@ typedef struct {
   uint32_t n_late;
   uint32_t n_missing;
   uint32_t n_corr;
+  uint32_t n_srs_ops; // SRS occasions usable by the scheduler
+  uint32_t n_srs_ref; // SRS occasions taken only as measurement reference
   double sum_rho2_sp;
   double sum_rho2_full;
 } auguste_srs_state_t;
@@ -146,12 +153,12 @@ typedef struct {
   uint32_t success_count;
   uint32_t consecutive_misses;
   uint32_t unused_grants;
-  uint32_t last_touch_abs;
+  int64_t last_touch_abs;
 
   bool last_reception_valid;
-  uint32_t last_reception_abs;
+  int64_t last_reception_abs;
   bool last_ul_arrival_valid;
-  uint32_t last_ul_arrival_abs;
+  int64_t last_ul_arrival_abs;
 
   auguste_dl_sample_t dl_history[AUGUSTE_DL_HISTORY];
   uint8_t dl_count;
@@ -161,8 +168,8 @@ typedef struct {
   /// i.e. data arrivals less than a TDD period apart), to size proactive grants
   double size_est;
   uint32_t burst_bytes;
-  uint32_t burst_last_abs;
-  uint32_t burst_first_abs;
+  int64_t burst_last_abs;
+  int64_t burst_first_abs;
   bool burst_first_dapp;
 
   /* learner state */
@@ -364,8 +371,10 @@ static const auguste_cfg_t *auguste_load_config(const gNB_MAC_INST *mac)
     c->srs_mode = AUGUSTE_SRS_PERIODIC;
   else if (strcmp(srs, "presound") == 0)
     c->srs_mode = AUGUSTE_SRS_PRESOUND;
+  else if (strcmp(srs, "dense") == 0)
+    c->srs_mode = AUGUSTE_SRS_DENSE;
   else
-    AssertFatal(false, "auguste.srs must be off, presound or periodic, not '%s'\n", srs);
+    AssertFatal(false, "auguste.srs must be off, presound, periodic or dense, not '%s'\n", srs);
   c->srs_delay = nr_sched_param_int(mac, "auguste.srs_delay", 8);
   c->srs_period = nr_sched_param_int(mac, "auguste.srs_period", 160);
   c->srs_reference = nr_sched_param_int(mac, "auguste.srs_reference", 0) != 0;
@@ -390,14 +399,43 @@ static uint32_t auguste_cycle_slots(const frame_structure_t *fs)
   return MAX_FRAME_NUMBER * fs->numb_slots_frame;
 }
 
-static uint32_t auguste_abs_slot(const frame_structure_t *fs, frame_t frame, slot_t slot)
+/* Monotonic slot clock: frame/slot wrap every 1024 frames (10.24 s at
+ * 30 kHz), too short for sparse traffic.  Events reach AUGUSTE slightly out
+ * of order (DL transmissions, UL results, look-ahead PUSCH slots), so a raw
+ * slot is unwrapped to the epoch that puts it within half a cycle of the
+ * latest slot seen. */
+static int64_t auguste_mono_last = -1;
+static uint32_t auguste_raw_last;
+
+static int64_t auguste_abs_slot(const frame_structure_t *fs, frame_t frame, slot_t slot)
 {
-  return ((uint32_t)frame * fs->numb_slots_frame + slot) % auguste_cycle_slots(fs);
+  const int64_t cycle = auguste_cycle_slots(fs);
+  const uint32_t raw = ((uint32_t)frame * fs->numb_slots_frame + slot) % cycle;
+  if (auguste_mono_last < 0) {
+    auguste_mono_last = raw;
+    auguste_raw_last = raw;
+    return raw;
+  }
+  int64_t d = ((int64_t)raw - auguste_raw_last) % cycle;
+  if (d > cycle / 2)
+    d -= cycle;
+  else if (d <= -cycle / 2)
+    d += cycle;
+  const int64_t mono = auguste_mono_last + d;
+  if (d > 0) {
+    auguste_mono_last = mono;
+    auguste_raw_last = raw;
+  }
+  return mono;
 }
 
-static uint32_t auguste_slot_distance(uint32_t newer, uint32_t older, uint32_t cycle)
+/* Upper bound of a meaningful gap between two related events (60 s at 30 kHz) */
+#define AUGUSTE_MAX_GAP_SLOTS 120000
+
+static int64_t auguste_slot_distance(int64_t newer, int64_t older, uint32_t cycle)
 {
-  return (newer + cycle - older) % cycle;
+  (void)cycle;
+  return newer - older;
 }
 
 static void auguste_transition(const auguste_cfg_t *cfg, auguste_ue_state_t *ue, auguste_phase_t phase, const char *reason)
@@ -431,13 +469,13 @@ static struct auguste_state_s *auguste_get_state(nr_cell_sched_t *cell)
   return (struct auguste_state_s *)cell->sched_stateful_data;
 }
 
-static auguste_ue_state_t *auguste_get_ue(NR_UE_info_t *UE, uint32_t now)
+static auguste_ue_state_t *auguste_get_ue(NR_UE_info_t *UE, int64_t now)
 {
   struct auguste_state_s *state = auguste_get_state(UE->pcell);
   auguste_ue_state_t *free_entry = NULL;
   auguste_ue_state_t *oldest = &state->ues[0];
   const uint32_t cycle = auguste_cycle_slots(&UE->pcell->frame_structure);
-  uint32_t oldest_age = 0;
+  int64_t oldest_age = 0;
 
   for (int i = 0; i < MAX_MOBILES_PER_GNB; ++i) {
     auguste_ue_state_t *entry = &state->ues[i];
@@ -448,7 +486,7 @@ static auguste_ue_state_t *auguste_get_ue(NR_UE_info_t *UE, uint32_t now)
     if (!entry->valid && !free_entry)
       free_entry = entry;
     if (entry->valid) {
-      const uint32_t age = auguste_slot_distance(now, entry->last_touch_abs, cycle);
+      const int64_t age = auguste_slot_distance(now, entry->last_touch_abs, cycle);
       if (age >= oldest_age) {
         oldest = entry;
         oldest_age = age;
@@ -469,15 +507,15 @@ static auguste_ue_state_t *auguste_get_ue(NR_UE_info_t *UE, uint32_t now)
   return entry;
 }
 
-static bool auguste_latest_dl(const frame_structure_t *fs, const auguste_ue_state_t *ue, uint32_t now, auguste_dl_sample_t *sample)
+static bool auguste_latest_dl(const frame_structure_t *fs, const auguste_ue_state_t *ue, int64_t now, auguste_dl_sample_t *sample)
 {
   const uint32_t cycle = auguste_cycle_slots(fs);
-  uint32_t best_distance = cycle;
+  int64_t best_distance = AUGUSTE_MAX_GAP_SLOTS + 1;
   bool found = false;
 
   for (int i = 0; i < ue->dl_count; ++i) {
-    const uint32_t distance = auguste_slot_distance(now, ue->dl_history[i].abs_slot, cycle);
-    if (distance > 0 && distance <= cycle / 2 && distance < best_distance) {
+    const int64_t distance = auguste_slot_distance(now, ue->dl_history[i].abs_slot, cycle);
+    if (distance > 0 && distance <= AUGUSTE_MAX_GAP_SLOTS && distance < best_distance) {
       best_distance = distance;
       *sample = ue->dl_history[i];
       found = true;
@@ -496,7 +534,7 @@ static void auguste_on_dl_tx(gNB_MAC_INST *mac, const nr_dl_tx_event_t *event)
   if (!UE)
     return;
 
-  const uint32_t now = auguste_abs_slot(&UE->pcell->frame_structure, event->frame, event->slot);
+  const int64_t now = auguste_abs_slot(&UE->pcell->frame_structure, event->frame, event->slot);
   auguste_ue_state_t *ue = auguste_get_ue(UE, now);
   ue->dl_history[ue->dl_next] = (auguste_dl_sample_t){.abs_slot = now, .bytes = event->sdu_bytes};
   ue->dl_next = (ue->dl_next + 1) % AUGUSTE_DL_HISTORY;
@@ -508,7 +546,7 @@ static void auguste_update_from_arrival(const auguste_cfg_t *cfg,
                                         const frame_structure_t *fs,
                                         auguste_ue_state_t *ue,
                                         const nr_ul_grant_result_t *result,
-                                        uint32_t now)
+                                        int64_t now)
 {
   const uint32_t cycle = auguste_cycle_slots(fs);
   bool metric_valid = false;
@@ -517,7 +555,7 @@ static void auguste_update_from_arrival(const auguste_cfg_t *cfg,
 
   if (!cfg->learner->uses_dl && ue->last_ul_arrival_valid) {
     metric = auguste_slot_distance(now, ue->last_ul_arrival_abs, cycle);
-    metric_valid = metric <= cycle / 2;
+    metric_valid = metric > 0 && metric <= AUGUSTE_MAX_GAP_SLOTS;
   } else if (cfg->learner->uses_dl) {
     auguste_dl_sample_t dl;
     if (auguste_latest_dl(fs, ue, now, &dl)) {
@@ -561,7 +599,7 @@ static void auguste_on_ul_grant_result(gNB_MAC_INST *mac, const nr_ul_grant_resu
     return;
 
   const frame_structure_t *fs = &UE->pcell->frame_structure;
-  const uint32_t now = auguste_abs_slot(fs, result->frame, result->slot);
+  const int64_t now = auguste_abs_slot(fs, result->frame, result->slot);
   auguste_ue_state_t *ue = auguste_get_ue(UE, now);
 
   if (!result->crc_ok)
@@ -602,7 +640,7 @@ static void auguste_on_ul_grant_result(gNB_MAC_INST *mac, const nr_ul_grant_resu
 
 /* ── SRS freshness measurement ─────────────────────────────────────────── */
 
-static void auguste_chan_store(auguste_chan_t *c, const nr_srs_event_t *ev, uint32_t tx_abs)
+static void auguste_chan_store(auguste_chan_t *c, const nr_srs_event_t *ev, int64_t tx_abs)
 {
   const int n_ant = ev->num_ue_ports * ev->num_gnb_antennas;
   const int n = n_ant * ev->num_prgs;
@@ -680,7 +718,7 @@ static void auguste_on_srs(gNB_MAC_INST *mac, const nr_srs_event_t *event)
   if (!UE)
     return;
   const frame_structure_t *fs = &UE->pcell->frame_structure;
-  const uint32_t now = auguste_abs_slot(fs, event->frame, event->slot);
+  const int64_t now = auguste_abs_slot(fs, event->frame, event->slot);
   auguste_ue_state_t *ue = auguste_get_ue(UE, now);
   auguste_srs_state_t *srs = &ue->srs;
 
@@ -690,6 +728,14 @@ static void auguste_on_srs(gNB_MAC_INST *mac, const nr_srs_event_t *event)
   if (!event->channel_matrix)
     return;
 
+  bool ops_event = cfg->srs_mode == AUGUSTE_SRS_OFF && !(srs->ref_tx_abs == now && cfg->srs_reference);
+  for (int i = 0; i < sizeofArray(srs->ops_tx) && cfg->srs_mode != AUGUSTE_SRS_OFF; i++)
+    ops_event |= srs->last_ops_valid && srs->ops_tx[i] == now;
+  if (ops_event)
+    srs->n_srs_ops++;
+  else
+    srs->n_srs_ref++;
+
   /* reference first: correlate with the estimate the scheduler had */
   if (srs->ref_valid && srs->ref_tx_abs == now) {
     srs->ref_valid = false;
@@ -698,15 +744,15 @@ static void auguste_on_srs(gNB_MAC_INST *mac, const nr_srs_event_t *event)
     double rho2_sp, rho2_full;
     const uint32_t cycle = auguste_cycle_slots(fs);
     if (srs->dec_h.valid && auguste_chan_corr(&srs->dec_h, &ref, &rho2_sp, &rho2_full)) {
-      const uint32_t age = auguste_slot_distance(now, srs->dec_h.tx_abs, cycle);
+      const int64_t age = auguste_slot_distance(now, srs->dec_h.tx_abs, cycle);
       srs->n_corr++;
       srs->sum_rho2_sp += rho2_sp;
       srs->sum_rho2_full += rho2_full;
       LOG_I(NR_MAC,
-            "AUGSRS,%04x,%u,%u,%.5f,%.5f,%d,%d\n",
+            "AUGSRS,%04x,%ld,%ld,%.5f,%.5f,%d,%d\n",
             ue->rnti,
-            srs->dec_window,
-            age,
+            (long)srs->dec_window,
+            (long)age,
             rho2_sp,
             rho2_full,
             ref.n_ant,
@@ -716,9 +762,7 @@ static void auguste_on_srs(gNB_MAC_INST *mac, const nr_srs_event_t *event)
   }
 
   /* operational SRS: the scheduler may use this estimate from now on */
-  if (cfg->srs_mode != AUGUSTE_SRS_OFF && srs->last_ops_valid && srs->last_ops_abs == now)
-    auguste_chan_store(&srs->ops_h, event, now);
-  else if (cfg->srs_mode == AUGUSTE_SRS_OFF && !(srs->ref_tx_abs == now && cfg->srs_reference))
+  if (ops_event)
     auguste_chan_store(&srs->ops_h, event, now);
 }
 
@@ -727,7 +771,7 @@ static void auguste_on_srs(gNB_MAC_INST *mac, const nr_srs_event_t *event)
 static bool auguste_prediction(const auguste_cfg_t *cfg,
                                const frame_structure_t *fs,
                                const auguste_ue_state_t *ue,
-                               uint32_t now,
+                               int64_t now,
                                double *predicted_abs)
 {
   const uint32_t cycle = auguste_cycle_slots(fs);
@@ -735,25 +779,26 @@ static bool auguste_prediction(const auguste_cfg_t *cfg,
   if (!cfg->learner->uses_dl) {
     if (!ue->last_ul_arrival_valid || !cfg->learner->predict(ue, 0, &offset))
       return false;
-    *predicted_abs = fmod(ue->last_ul_arrival_abs + offset, cycle);
+    *predicted_abs = ue->last_ul_arrival_abs + offset;
     return true;
   }
 
   auguste_dl_sample_t dl;
   if (!auguste_latest_dl(fs, ue, now, &dl) || !cfg->learner->predict(ue, dl.bytes, &offset))
     return false;
-  *predicted_abs = fmod(dl.abs_slot + offset + cycle, cycle);
+  *predicted_abs = dl.abs_slot + offset;
   return true;
 }
 
 /* True if the proactive window `window` is already covered by the SRS that
  * was triggered (windows that drift by less than a period count as the same) */
-static bool auguste_srs_covers(const auguste_srs_state_t *srs, uint32_t window, uint32_t period, uint32_t cycle)
+static bool auguste_srs_covers(const auguste_srs_state_t *srs, int64_t window, uint32_t period, uint32_t cycle)
 {
+  (void)cycle;
   if (!srs->valid)
     return false;
-  const uint32_t d = auguste_slot_distance(window, srs->window, cycle);
-  return d < period || cycle - d < period;
+  const int64_t d = window - srs->window;
+  return d < period && d > -(int64_t)period;
 }
 
 /* Account, at the first proactive DCI of a window, whether a fresh channel
@@ -761,8 +806,8 @@ static bool auguste_srs_covers(const auguste_srs_state_t *srs, uint32_t window, 
  * first time a window is seen. */
 static bool auguste_srs_account_window(const auguste_cfg_t *cfg,
                                        auguste_ue_state_t *ue,
-                                       uint32_t window,
-                                       uint32_t now,
+                                       int64_t window,
+                                       int64_t now,
                                        uint32_t period,
                                        uint32_t cycle)
 {
@@ -777,7 +822,7 @@ static bool auguste_srs_account_window(const auguste_cfg_t *cfg,
   srs->dec_window = window;
   if (cfg->srs_mode == AUGUSTE_SRS_PRESOUND) {
     if (auguste_srs_covers(srs, window, period, cycle) && srs->rx_ok) {
-      const uint32_t age = auguste_slot_distance(now, srs->tx_abs, cycle);
+      const int64_t age = auguste_slot_distance(now, srs->tx_abs, cycle);
       srs->n_ready++;
       srs->sum_age += age;
     } else if (auguste_srs_covers(srs, window, period, cycle) && !srs->late) {
@@ -791,7 +836,7 @@ static bool auguste_srs_account_window(const auguste_cfg_t *cfg,
     LOG_I(NR_MAC,
           "AUGUSTE UE %04x SRS: %u windows, estimate available at first DCI %u (mean age %.1f slots), "
           "late (sounded with first grant) %u, pre-sounded but not received in time %u, "
-          "freshness vs reference: n %u mean rho2 spatial %.4f full %.4f\n",
+          "freshness vs reference: n %u mean rho2 spatial %.4f full %.4f, SRS occasions ops %u ref %u\n",
           ue->rnti,
           srs->n_windows,
           srs->n_ready,
@@ -800,11 +845,13 @@ static bool auguste_srs_account_window(const auguste_cfg_t *cfg,
           srs->n_missing,
           srs->n_corr,
           srs->n_corr ? srs->sum_rho2_sp / srs->n_corr : 0.0,
-          srs->n_corr ? srs->sum_rho2_full / srs->n_corr : 0.0);
+          srs->n_corr ? srs->sum_rho2_full / srs->n_corr : 0.0,
+          srs->n_srs_ops,
+          srs->n_srs_ref);
   return true;
 }
 
-static void auguste_want_srs(auguste_srs_state_t *srs, uint32_t now, uint32_t window, bool ops, bool ref, bool late)
+static void auguste_want_srs(auguste_srs_state_t *srs, int64_t now, int64_t window, bool ops, bool ref, bool late)
 {
   if (!srs->want || srs->want_abs != now) {
     srs->want = true;
@@ -824,7 +871,7 @@ static bool auguste_should_add_ul_candidate(gNB_MAC_INST *mac, const nr_ul_candi
   const auguste_cfg_t *cfg = auguste_load_config(mac);
   nr_cell_sched_t *cell = context->UE->pcell;
   const frame_structure_t *fs = &cell->frame_structure;
-  const uint32_t now = auguste_abs_slot(fs, context->frame, context->slot);
+  const int64_t now = auguste_abs_slot(fs, context->frame, context->slot);
   auguste_ue_state_t *ue = auguste_get_ue(context->UE, now);
   const uint32_t cycle = auguste_cycle_slots(fs);
 
@@ -833,12 +880,23 @@ static bool auguste_should_add_ul_candidate(gNB_MAC_INST *mac, const nr_ul_candi
   const uint32_t expected = ue->size_est > 0 ? ue->size_est : cfg->initial_bytes;
   *context->requested_bytes = expected + expected / 8 + 16;
 
+  /* dense periodic sounding, independent of the traffic: a default grant
+   * carries the SRS (OAI cannot trigger an SRS without a PUSCH) */
+  const bool dense_now = cfg->srs_mode == AUGUSTE_SRS_DENSE
+                         && (!ue->srs.last_ops_valid || now - ue->srs.last_ops_abs >= cfg->srs_period)
+                         && nr_aperiodic_srs_slot_ok(cell, context->slot)
+                         && nr_aperiodic_srs_trigger_state(cell, context->UE, context->k2) > 0;
+  if (dense_now)
+    auguste_want_srs(&ue->srs, now, now, true, false, false);
+
   if (ue->phase == AUGUSTE_LEARNING && ue->last_reception_valid
       && auguste_slot_distance(now, ue->last_reception_abs, cycle) > cfg->idle_timeout)
     auguste_transition(cfg, ue, AUGUSTE_IDLE, "UL inactivity");
 
-  if (ue->phase == AUGUSTE_IDLE)
-    return false;
+  if (ue->phase == AUGUSTE_IDLE) {
+    *context->requested_bytes = 0;
+    return dense_now;
+  }
   if (ue->phase == AUGUSTE_LEARNING)
     return true;
 
@@ -856,21 +914,17 @@ static bool auguste_should_add_ul_candidate(gNB_MAC_INST *mac, const nr_ul_candi
   const uint32_t period = fs->numb_slots_period;
   if (period == 0)
     return false;
-  const uint32_t periods_per_cycle = cycle / period;
-  const uint32_t current_period = now / period;
-  const uint32_t predicted_period = (uint32_t)predicted_abs / period;
-  uint32_t period_distance = current_period > predicted_period ? current_period - predicted_period
-                                                                : predicted_period - current_period;
-  if (period_distance > periods_per_cycle / 2)
-    period_distance = periods_per_cycle - period_distance;
+  const int64_t current_period = now / period;
+  const int64_t predicted_period = (int64_t)floor(predicted_abs / period);
+  const int64_t period_distance = llabs(current_period - predicted_period);
 
   const uint32_t last_n = cfg->last_n < period ? cfg->last_n : period;
   const bool in_window = period_distance <= cfg->tw && now % period >= period - last_n;
 
   /* The proactive window starts in the last N slots of the period TW
    * periods before the predicted one. */
-  const uint32_t first_period = (predicted_period + periods_per_cycle - cfg->tw) % periods_per_cycle;
-  const uint32_t window = first_period * period + (period - last_n);
+  const int64_t first_period = predicted_period - cfg->tw;
+  const int64_t window = first_period * period + (period - last_n);
   const bool can_sound = nr_aperiodic_srs_slot_ok(cell, context->slot)
                          && nr_aperiodic_srs_trigger_state(cell, context->UE, context->k2) > 0;
 
@@ -879,14 +933,15 @@ static bool auguste_should_add_ul_candidate(gNB_MAC_INST *mac, const nr_ul_candi
     auguste_want_srs(&ue->srs, now, window, false, true, false);
 
   if (cfg->srs_mode == AUGUSTE_SRS_PRESOUND && can_sound && !auguste_srs_covers(&ue->srs, window, period, cycle)) {
-    const uint32_t ahead = auguste_slot_distance(window, now, cycle);
-    const uint32_t lead = context->k2 + cfg->srs_delay;
+    const int64_t ahead = auguste_slot_distance(window, now, cycle);
+    const int64_t lead = context->k2 + cfg->srs_delay;
     /* latest UL slot that still delivers the estimate before the window's
      * first DCI: the scheduler visits UL slots in increasing order, so take
      * the first one within one period of the lead deadline */
-    if (ahead <= cycle / 2 && ahead >= lead && ahead < lead + period) {
+    if (ahead >= lead && ahead < lead + period) {
       auguste_want_srs(&ue->srs, now, window, true, false, false);
-      *context->requested_bytes = 0; // no data expected yet: default grant
+      /* sized like a proactive grant: if the packet is already there, it goes
+       * out whole instead of being fragmented on a default grant */
       return true; // pre-sounding grant
     }
     /* too late to pre-sound: sound with the first proactive grant, so that at
@@ -895,7 +950,9 @@ static bool auguste_should_add_ul_candidate(gNB_MAC_INST *mac, const nr_ul_candi
       auguste_want_srs(&ue->srs, now, window, true, false, true);
   }
 
-  return in_window;
+  if (dense_now && !in_window)
+    *context->requested_bytes = 0; // sounding only: default grant
+  return in_window || dense_now;
 }
 
 /* Aperiodic-SRS trigger: serve AUGUSTE sounding requests first, else fall
@@ -915,7 +972,7 @@ static int auguste_aperiodic_srs_trigger(gNB_MAC_INST *mac,
 
   const frame_structure_t *fs = &cell->frame_structure;
   const uint32_t cycle = auguste_cycle_slots(fs);
-  const uint32_t now = auguste_abs_slot(fs, sched_frame, sched_slot);
+  const int64_t now = auguste_abs_slot(fs, sched_frame, sched_slot);
   nr_ul_candidate_t *periodic = NULL;
   auguste_ue_state_t *periodic_ue = NULL;
   FOR_EACH_CANDIDATE(cand, candidates, n_cand)
@@ -944,6 +1001,7 @@ static int auguste_aperiodic_srs_trigger(gNB_MAC_INST *mac,
     if (srs->want_ops || periodic_due) {
       srs->last_ops_valid = true;
       srs->last_ops_abs = now;
+      srs->ops_tx[srs->ops_tx_next++ % sizeofArray(srs->ops_tx)] = now;
     }
     if (srs->want_ops) {
       srs->valid = true;
@@ -955,11 +1013,11 @@ static int auguste_aperiodic_srs_trigger(gNB_MAC_INST *mac,
         srs->n_late++;
     }
     LOG_D(NR_MAC,
-          "AUGUSTE UE %04x: aperiodic SRS in %d.%d for window %u (%s%s)\n",
+          "AUGUSTE UE %04x: aperiodic SRS in %d.%d for window %ld (%s%s)\n",
           cand->rnti,
           sched_frame,
           sched_slot,
-          srs->want_window,
+          (long)srs->want_window,
           srs->want_ops ? (srs->want_late ? "late " : "pre-sounding ") : "",
           srs->want_ref ? "reference" : "");
     return 1; // all UEs share the SRS symbols: one aperiodic SRS per slot
@@ -969,6 +1027,7 @@ static int auguste_aperiodic_srs_trigger(gNB_MAC_INST *mac,
     periodic->sched_srs = nr_aperiodic_srs_trigger_state(cell, periodic->UE, k2);
     periodic_ue->srs.last_ops_valid = true;
     periodic_ue->srs.last_ops_abs = now;
+    periodic_ue->srs.ops_tx[periodic_ue->srs.ops_tx_next++ % sizeofArray(periodic_ue->srs.ops_tx)] = now;
     return 1;
   }
   if (cfg->srs_mode == AUGUSTE_SRS_OFF)
